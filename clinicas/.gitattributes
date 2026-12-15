@@ -1,0 +1,3 @@
+# Tudo em clinicas/ vai para servidor Linux via git archive: sempre LF.
+# (O git archive aplica estes atributos; ver deploy/DEPLOY.md, passo 5.)
+* text=auto eol=lf

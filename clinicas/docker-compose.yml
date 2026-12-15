@@ -1,0 +1,19 @@
+# Sobe a API e o worker das clínicas. Rodar da raiz do repo:
+#   docker compose -f clinicas/docker-compose.yml up -d --build
+# O banco é uma instância/database separada da do BarberOS (ver README).
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: clinicas/Dockerfile
+    env_file: .env
+    ports:
+      - "8010:8010"
+    restart: always
+  worker:
+    build:
+      context: ..
+      dockerfile: clinicas/Dockerfile
+    env_file: .env
+    command: ["python", "-m", "clinicas.worker"]
+    restart: always

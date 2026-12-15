@@ -1,0 +1,30 @@
+# HTTPS automático (Let's Encrypt) para o domínio em DOMINIO.
+# Só o webhook, o health e /privacidade ficam públicos; o resto (incluindo /docs e
+# /openapi.json que o FastAPI gera por padrão) responde 404.
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMINIO} {
+	encode gzip
+
+	@publico path /clinicas/webhook/whatsapp /clinicas/health
+	handle @publico {
+		reverse_proxy api:8010
+	}
+
+	# Política de privacidade (exigida pela Meta para publicar o app).
+	handle /privacidade {
+		root * /srv/site
+		rewrite * /privacidade.html
+		file_server
+	}
+
+	handle {
+		respond 404
+	}
+
+	log {
+		output stdout
+	}
+}

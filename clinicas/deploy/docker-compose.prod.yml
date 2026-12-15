@@ -1,0 +1,111 @@
+# Produção da demo das clínicas numa EC2 dedicada (ver DEPLOY.md).
+#
+# Layout esperado no servidor:
+#   /opt/clinicas/clinicas/...            (só a pasta clinicas/ do repositório)
+#   /opt/clinicas/clinicas/deploy/.env    (copiado de .env.prod.example, chmod 600)
+#
+# Uso (dentro de clinicas/deploy/):
+#   docker compose -f docker-compose.prod.yml up -d postgres
+#   docker compose -f docker-compose.prod.yml run --rm migrate
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Cada serviço recebe só as variáveis de que precisa: api/worker não veem a
+# senha do superusuário nem a do dono do schema; o Postgres não vê tokens.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-app-env: &app-env
+  CLINICAS_DATABASE_URL: postgresql+psycopg://clinicas_app:${CLINICAS_APP_PASSWORD:?defina no .env}@postgres:5432/clinicas
+  CLINICAS_WHATSAPP_ACCESS_TOKEN: ${CLINICAS_WHATSAPP_ACCESS_TOKEN:?defina no .env}
+  CLINICAS_WHATSAPP_APP_SECRET: ${CLINICAS_WHATSAPP_APP_SECRET:?defina no .env}
+  CLINICAS_WHATSAPP_VERIFY_TOKEN: ${CLINICAS_WHATSAPP_VERIFY_TOKEN:?defina no .env}
+  CLINICAS_GRAPH_API_VERSION: ${CLINICAS_GRAPH_API_VERSION:-v23.0}
+  CLINICAS_LLM_PROVIDER: ${CLINICAS_LLM_PROVIDER:-anthropic}
+  CLINICAS_LLM_API_KEY: ${CLINICAS_LLM_API_KEY:?defina no .env}
+  CLINICAS_LLM_MODEL: ${CLINICAS_LLM_MODEL:?defina no .env}
+  CLINICAS_DEBOUNCE_SEGUNDOS: ${CLINICAS_DEBOUNCE_SEGUNDOS:-2}
+
+x-app: &app
+  build:
+    context: ../..
+    dockerfile: clinicas/Dockerfile
+  image: clinicas-app:latest
+  environment: *app-env
+  depends_on:
+    postgres:
+      condition: service_healthy
+  restart: unless-stopped
+  logging: *logging
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?defina no .env}
+      POSTGRES_DB: clinicas
+      CLINICAS_OWNER_PASSWORD: ${CLINICAS_OWNER_PASSWORD:?defina no .env}
+      CLINICAS_APP_PASSWORD: ${CLINICAS_APP_PASSWORD:?defina no .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d clinicas"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+    # Sem "ports": o banco só é acessível pela rede interna do Compose.
+
+  api:
+    <<: *app
+    expose:
+      - "8010"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8010/clinicas/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "clinicas.worker"]
+
+  # Roda só sob demanda: docker compose -f docker-compose.prod.yml run --rm migrate
+  migrate:
+    <<: *app
+    profiles: ["ferramentas"]
+    restart: "no"
+    environment:
+      <<: *app-env
+      CLINICAS_MIGRATION_DATABASE_URL: postgresql+psycopg://clinicas_owner:${CLINICAS_OWNER_PASSWORD:?defina no .env}@postgres:5432/clinicas
+      CLINICAS_APP_ROLE: clinicas_app
+    command: ["alembic", "-c", "clinicas/alembic_clinicas.ini", "upgrade", "head"]
+
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMINIO: ${DOMINIO:?defina no .env}
+      ACME_EMAIL: ${ACME_EMAIL:?defina no .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./site:/srv/site:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
